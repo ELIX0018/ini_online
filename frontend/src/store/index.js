@@ -1,0 +1,323 @@
+import { defineStore } from 'pinia'
+import { ref, computed } from 'vue'
+import axios from 'axios'
+
+export const useEditorStore = defineStore('editor', () => {
+  const currentUser = ref(null)
+  const sessionState = ref(null)
+  const remoteUsers = ref([])
+  const lineLocks = ref({})
+  const content = ref(null)
+  const fileType = ref(null)
+  const fileName = ref(null)
+  const fileId = ref(null)
+  const isConnected = ref(false)
+  const syncStatus = ref('idle')
+  const lastSyncTime = ref(null)
+  const ws = ref(null)
+  const syncInterval = ref(null)
+
+  const isSessionActive = computed(() => !!sessionState.value)
+  const allUsers = computed(() => {
+    const users = [...remoteUsers.value]
+    if (currentUser.value) {
+      users.push({ ...currentUser.value, isSelf: true })
+    }
+    return users
+  })
+
+  const API_BASE = '/api'
+
+  async function uploadFile(file) {
+    const formData = new FormData()
+    formData.append('file', file)
+
+    const response = await axios.post(`${API_BASE}/upload`, formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data'
+      }
+    })
+
+    return response.data
+  }
+
+  async function joinSession(fileId, userName) {
+    const response = await axios.post(`${API_BASE}/join`, {
+      file_id: fileId,
+      user_name: userName
+    })
+
+    const data = response.data
+    currentUser.value = {
+      id: data.user_id,
+      name: data.user_name,
+      color: data.user_color,
+      cursorLine: 0
+    }
+
+    updateSessionState(data.session_state)
+    fileId.value = fileId
+
+    return data
+  }
+
+  async function leaveSession() {
+    if (fileId.value && currentUser.value) {
+      try {
+        await axios.post(`${API_BASE}/leave`, null, {
+          params: {
+            file_id: fileId.value,
+            user_id: currentUser.value.id
+          }
+        })
+      } catch (e) {
+        console.error('Leave session error:', e)
+      }
+    }
+
+    if (ws.value) {
+      ws.value.close()
+      ws.value = null
+    }
+
+    if (syncInterval.value) {
+      clearInterval(syncInterval.value)
+      syncInterval.value = null
+    }
+
+    currentUser.value = null
+    sessionState.value = null
+    remoteUsers.value = []
+    lineLocks.value = {}
+    content.value = null
+    fileType.value = null
+    fileName.value = null
+    fileId.value = null
+    isConnected.value = false
+    syncStatus.value = 'idle'
+  }
+
+  function updateSessionState(state) {
+    sessionState.value = state
+    content.value = state.content
+    fileType.value = state.file_type
+    fileName.value = state.file_name
+    lineLocks.value = state.line_locks || {}
+
+    remoteUsers.value = (state.users || [])
+      .filter(u => currentUser.value && u.id !== currentUser.value.id)
+      .map(u => ({
+        id: u.id,
+        name: u.name,
+        color: u.color,
+        cursorLine: u.cursor_line
+      }))
+  }
+
+  function connectWebSocket() {
+    if (!fileId.value || !currentUser.value) {
+      return
+    }
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const wsUrl = `${protocol}//${window.location.host}/ws/${fileId.value}/${currentUser.value.id}`
+
+    ws.value = new WebSocket(wsUrl)
+
+    ws.value.onopen = () => {
+      isConnected.value = true
+      syncStatus.value = 'synced'
+      startSyncLoop()
+    }
+
+    ws.value.onclose = () => {
+      isConnected.value = false
+      syncStatus.value = 'error'
+    }
+
+    ws.value.onerror = () => {
+      isConnected.value = false
+      syncStatus.value = 'error'
+    }
+
+    ws.value.onmessage = (event) => {
+      const message = JSON.parse(event.data)
+      handleWebSocketMessage(message)
+    }
+  }
+
+  function handleWebSocketMessage(message) {
+    switch (message.type) {
+      case 'pong':
+        break
+      case 'sync_response':
+        if (message.data) {
+          updateSessionState(message.data)
+          lastSyncTime.value = new Date()
+        }
+        break
+      case 'cursor_update':
+        handleRemoteCursorUpdate(message)
+        break
+      case 'content_update':
+        handleRemoteContentUpdate(message)
+        break
+      case 'user_join':
+        handleUserJoin(message)
+        break
+      case 'user_leave':
+        handleUserLeave(message)
+        break
+    }
+  }
+
+  function handleRemoteCursorUpdate(message) {
+    const userId = message.user_id
+    const data = message.data
+
+    const userIndex = remoteUsers.value.findIndex(u => u.id === userId)
+    if (userIndex >= 0) {
+      remoteUsers.value[userIndex].cursorLine = data.line_number
+    }
+
+    if (lineLocks.value) {
+      lineLocks.value[data.line_number] = userId
+    }
+  }
+
+  function handleRemoteContentUpdate(message) {
+    content.value = message.data.content
+    lastSyncTime.value = new Date()
+    syncStatus.value = 'synced'
+  }
+
+  function handleUserJoin(message) {
+    const data = message.data
+    const userId = message.user_id
+
+    if (currentUser.value && userId === currentUser.value.id) {
+      return
+    }
+
+    const existingIndex = remoteUsers.value.findIndex(u => u.id === userId)
+    if (existingIndex >= 0) {
+      return
+    }
+
+    remoteUsers.value.push({
+      id: userId,
+      name: data.user_name,
+      color: data.user_color,
+      cursorLine: data.cursor_line || 0
+    })
+  }
+
+  function handleUserLeave(message) {
+    const userId = message.user_id
+
+    remoteUsers.value = remoteUsers.value.filter(u => u.id !== userId)
+
+    if (lineLocks.value) {
+      for (const line in lineLocks.value) {
+        if (lineLocks.value[line] === userId) {
+          delete lineLocks.value[line]
+        }
+      }
+    }
+  }
+
+  function sendCursorUpdate(lineNumber) {
+    if (!ws.value || ws.value.readyState !== WebSocket.OPEN) {
+      return
+    }
+
+    if (currentUser.value) {
+      currentUser.value.cursorLine = lineNumber
+    }
+
+    const message = {
+      type: 'cursor_update',
+      line_number: lineNumber
+    }
+
+    ws.value.send(JSON.stringify(message))
+  }
+
+  async function sendContentUpdate(newContent) {
+    if (!fileId.value || !currentUser.value) {
+      return
+    }
+
+    syncStatus.value = 'syncing'
+
+    try {
+      await axios.post(`${API_BASE}/content`, {
+        file_id: fileId.value,
+        user_id: currentUser.value.id,
+        content: newContent
+      })
+
+      content.value = newContent
+      syncStatus.value = 'synced'
+      lastSyncTime.value = new Date()
+    } catch (e) {
+      syncStatus.value = 'error'
+      throw e
+    }
+  }
+
+  function startSyncLoop() {
+    if (syncInterval.value) {
+      clearInterval(syncInterval.value)
+    }
+
+    syncInterval.value = setInterval(() => {
+      if (ws.value && ws.value.readyState === WebSocket.OPEN) {
+        const message = {
+          type: 'sync_request'
+        }
+        ws.value.send(JSON.stringify(message))
+      }
+    }, 5000)
+  }
+
+  function isLineLocked(lineNumber) {
+    if (!lineLocks.value) return false
+    if (!currentUser.value) return false
+
+    const lockedBy = lineLocks.value[lineNumber]
+    return lockedBy && lockedBy !== currentUser.value.id
+  }
+
+  function getLineOwner(lineNumber) {
+    if (!lineLocks.value) return null
+    const userId = lineLocks.value[lineNumber]
+    if (!userId) return null
+
+    return remoteUsers.value.find(u => u.id === userId)
+  }
+
+  return {
+    currentUser,
+    sessionState,
+    remoteUsers,
+    lineLocks,
+    content,
+    fileType,
+    fileName,
+    fileId,
+    isConnected,
+    syncStatus,
+    lastSyncTime,
+    isSessionActive,
+    allUsers,
+    uploadFile,
+    joinSession,
+    leaveSession,
+    connectWebSocket,
+    sendCursorUpdate,
+    sendContentUpdate,
+    isLineLocked,
+    getLineOwner
+  }
+})
