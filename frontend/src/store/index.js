@@ -41,9 +41,9 @@ export const useEditorStore = defineStore('editor', () => {
     return response.data
   }
 
-  async function joinSession(fileId, userName) {
+  async function joinSession(fileIdParam, userName) {
     const response = await axios.post(`${API_BASE}/join`, {
-      file_id: fileId,
+      file_id: fileIdParam,
       user_name: userName
     })
 
@@ -56,7 +56,7 @@ export const useEditorStore = defineStore('editor', () => {
     }
 
     updateSessionState(data.session_state)
-    fileId.value = fileId
+    fileId.value = fileIdParam
 
     return data
   }
@@ -116,33 +116,50 @@ export const useEditorStore = defineStore('editor', () => {
 
   function connectWebSocket() {
     if (!fileId.value || !currentUser.value) {
+      console.error('WebSocket: fileId or currentUser is null', {
+        fileId: fileId.value,
+        currentUser: currentUser.value
+      })
       return
     }
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const wsUrl = `${protocol}//${window.location.host}/ws/${fileId.value}/${currentUser.value.id}`
 
+    console.log('WebSocket: Connecting to', wsUrl)
+
     ws.value = new WebSocket(wsUrl)
 
     ws.value.onopen = () => {
+      console.log('WebSocket: Connection opened')
       isConnected.value = true
       syncStatus.value = 'synced'
       startSyncLoop()
     }
 
-    ws.value.onclose = () => {
+    ws.value.onclose = (event) => {
+      console.log('WebSocket: Connection closed', {
+        code: event.code,
+        reason: event.reason
+      })
       isConnected.value = false
       syncStatus.value = 'error'
     }
 
-    ws.value.onerror = () => {
+    ws.value.onerror = (error) => {
+      console.error('WebSocket: Error', error)
       isConnected.value = false
       syncStatus.value = 'error'
     }
 
     ws.value.onmessage = (event) => {
-      const message = JSON.parse(event.data)
-      handleWebSocketMessage(message)
+      try {
+        const message = JSON.parse(event.data)
+        console.log('WebSocket: Received message', message.type)
+        handleWebSocketMessage(message)
+      } catch (e) {
+        console.error('WebSocket: Failed to parse message', e)
+      }
     }
   }
 

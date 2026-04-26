@@ -66,6 +66,12 @@
             <span v-else>开始编辑</span>
           </button>
         </div>
+
+        <div v-if="uploadError" class="form-group" style="margin-top: 16px;">
+          <div style="color: #dc3545; font-size: 14px; padding: 10px; background-color: rgba(220, 53, 69, 0.1); border-radius: 4px;">
+            {{ uploadError }}
+          </div>
+        </div>
       </div>
 
       <div class="card">
@@ -141,6 +147,7 @@ const joinFileId = ref('')
 const joinUserName = ref('')
 const isJoining = ref(false)
 const error = ref('')
+const uploadError = ref('')
 
 function triggerFileInput() {
   fileInput.value.click()
@@ -174,17 +181,19 @@ async function processFile(file) {
   const fileName = file.name.toLowerCase()
 
   if (!validExtensions.some(ext => fileName.endsWith(ext))) {
-    error.value = '不支持的文件格式，请上传 .ini、.json 或 .bin 文件'
+    uploadError.value = '不支持的文件格式，请上传 .ini、.json 或 .bin 文件'
     return
   }
 
-  error.value = ''
+  uploadError.value = ''
 
   try {
     const result = await store.uploadFile(file)
     uploadResult.value = result
+    uploadError.value = ''
   } catch (e) {
-    error.value = e.response?.data?.detail || '上传文件失败'
+    console.error('Upload error:', e)
+    uploadError.value = e.response?.data?.detail || '上传文件失败'
   }
 }
 
@@ -203,14 +212,18 @@ async function startEditing() {
   }
 
   isJoining.value = true
-  error.value = ''
+  uploadError.value = ''
 
   try {
+    console.log('startEditing: Joining session with file_id:', uploadResult.value.file_id)
     await store.joinSession(uploadResult.value.file_id, userName.value.trim())
+    console.log('startEditing: Session joined, connecting WebSocket')
     store.connectWebSocket()
+    console.log('startEditing: Navigating to editor')
     router.push(`/editor/${uploadResult.value.file_id}`)
   } catch (e) {
-    error.value = e.response?.data?.detail || '加入会话失败'
+    console.error('startEditing error:', e)
+    uploadError.value = e.response?.data?.detail || '加入会话失败'
   } finally {
     isJoining.value = false
   }
