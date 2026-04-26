@@ -10,7 +10,7 @@ export const useEditorStore = defineStore('editor', () => {
   const content = ref(null)
   const fileType = ref(null)
   const fileName = ref(null)
-  const fileId = ref(null)
+  const sessionFileId = ref(null)
   const isConnected = ref(false)
   const syncStatus = ref('idle')
   const lastSyncTime = ref(null)
@@ -42,10 +42,14 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   async function joinSession(fileIdParam, userName) {
+    console.log('joinSession: Called with', { fileIdParam, userName })
+
     const response = await axios.post(`${API_BASE}/join`, {
       file_id: fileIdParam,
       user_name: userName
     })
+
+    console.log('joinSession: Response received', response.data)
 
     const data = response.data
     currentUser.value = {
@@ -56,17 +60,20 @@ export const useEditorStore = defineStore('editor', () => {
     }
 
     updateSessionState(data.session_state)
-    fileId.value = fileIdParam
+
+    console.log('joinSession: Setting sessionFileId.value to', fileIdParam)
+    sessionFileId.value = fileIdParam
+    console.log('joinSession: sessionFileId.value is now', sessionFileId.value)
 
     return data
   }
 
   async function leaveSession() {
-    if (fileId.value && currentUser.value) {
+    if (sessionFileId.value && currentUser.value) {
       try {
         await axios.post(`${API_BASE}/leave`, null, {
           params: {
-            file_id: fileId.value,
+            file_id: sessionFileId.value,
             user_id: currentUser.value.id
           }
         })
@@ -92,7 +99,7 @@ export const useEditorStore = defineStore('editor', () => {
     content.value = null
     fileType.value = null
     fileName.value = null
-    fileId.value = null
+    sessionFileId.value = null
     isConnected.value = false
     syncStatus.value = 'idle'
   }
@@ -115,16 +122,21 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   function connectWebSocket() {
-    if (!fileId.value || !currentUser.value) {
-      console.error('WebSocket: fileId or currentUser is null', {
-        fileId: fileId.value,
+    console.log('connectWebSocket: Called', {
+      sessionFileId: sessionFileId.value,
+      currentUser: currentUser.value
+    })
+
+    if (!sessionFileId.value || !currentUser.value) {
+      console.error('WebSocket: sessionFileId or currentUser is null', {
+        sessionFileId: sessionFileId.value,
         currentUser: currentUser.value
       })
       return
     }
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const wsUrl = `${protocol}//${window.location.host}/ws/${fileId.value}/${currentUser.value.id}`
+    const wsUrl = `${protocol}//${window.location.host}/ws/${sessionFileId.value}/${currentUser.value.id}`
 
     console.log('WebSocket: Connecting to', wsUrl)
 
@@ -261,7 +273,7 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   async function sendContentUpdate(newContent) {
-    if (!fileId.value || !currentUser.value) {
+    if (!sessionFileId.value || !currentUser.value) {
       return
     }
 
@@ -269,7 +281,7 @@ export const useEditorStore = defineStore('editor', () => {
 
     try {
       await axios.post(`${API_BASE}/content`, {
-        file_id: fileId.value,
+        file_id: sessionFileId.value,
         user_id: currentUser.value.id,
         content: newContent
       })
@@ -322,7 +334,7 @@ export const useEditorStore = defineStore('editor', () => {
     content,
     fileType,
     fileName,
-    fileId,
+    fileId: sessionFileId,
     isConnected,
     syncStatus,
     lastSyncTime,
